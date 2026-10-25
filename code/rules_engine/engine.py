@@ -1,0 +1,211 @@
+"""Identity linking, physical-store state reconstruction, and policy decisions."""
+from __future__ import annotations
+
+from collections import defaultdict
+from datetime import datetime, timedelta
+
+from dataclasses import dataclass
+from typing import Iterable
+
+from common.dataset import Request, identity_index
+from common.observations import IntentClassifier, Observation
+from common.steps import Step, order_steps
+
+_DIAGNOSTICS: dict[str, dict[str, object]] = {}
+_ACTION = {
+    "USER_PROFILE": "DELETE", "SECONDARY_IDENTIFIER": "DELETE", "SEARCH_INDEX_ENTRY": "DELETE", "CACHE_ENTRY": "DELETE",
+    "SUPPORT_ATTACHMENT": "DELETE", "USER_EXPORT": "DELETE", "MARKETING_PROFILE": "DELETE",
+    "SUPPORT_MESSAGE": "REDACT", "EMAIL_DELIVERY_LOG": "REDACT", "ACCOUNT_TOMBSTONE": "REDACT",
+    "ANALYTICS_PROFILE": "ANONYMIZE", "PRODUCT_TELEMETRY": "ANONYMIZE",
+    "SECURITY_AUDIT_LOG": "RETAIN", "LEGAL_HOLD_RECORD": "RETAIN", "BACKUP_ARCHIVE": "RETAIN",
+}
+
+
+@dataclass(frozen=True)
+class ResourceState:
+    observation: Observation
+    state: str
+    conflicting_stores: tuple[str, ...]
+
+
+def _belongs(observation: Observation, identifiers: set[tuple[str, str]]) -> bool:
+    return bool(set(observation.identifiers) & identifiers)
+
+
+def link_resources(request: Request, observations: Iterable[Observation]) -> list[Observation]:
+    """Link evidence to a request using every current and historical identifier."""
+    index = identity_index()
+    user_id = index.resolve_email(request.email)
+    if not user_id: return []
+    identity = index[user_id]
+    identifiers = {(item.kind, item.value) for item in identity.identifiers}
+    all_observations = list(observations)
+    candidates = [obs for obs in all_observations if _belongs(obs, identifiers)]
+    # A deletion-worker target immediately after the recorded report is a
+    # deterministic workflow-to-resource link when no identifier-bearing
+    # evidence exists. It is only a link, never proof of the reported result.
+    if not candidates:
+        reported = datetime.fromisoformat(request.reported_at.replace("Z", "+00:00"))
+        until = reported + timedelta(minutes=15)
+        candidates = [
+            obs for obs in all_observations
+            if obs.attr("source") == "deletion_worker"
+            and obs.attr("event_type") == "DELETE_RECORD"
+            and reported <= datetime.fromisoformat(obs.observed_at.replace("Z", "+00:00")) <= until
+        ]
+    resource_ids = {obs.resource_id for obs in candidates}
+    # Catalog events and traces may link a resource through a prior direct event.
+    changed = True
+    while changed:
+        changed = False
+        for obs in all_observations:
+            if obs.resource_id in resource_ids or _belongs(obs, identifiers):
+                if obs.resource_id not in resource_ids:
+                    resource_ids.add(obs.resource_id); changed = True
+    return [obs for obs in all_observations if obs.resource_id in resource_ids]
+
+
+def _state_at(observations: Iterable[Observation], audit_at: str) -> list[ResourceState]:
+    """Keep newest state per physical store, never let a primary erase a replica."""
+    by_resource_store: dict[tuple[str, str], Observation] = {}
+    for obs in observations:
+        # Activity rows can establish a catalog link but reported outcomes are
+        # claims, never a substitute for a physical-state observation.
+        if obs.store.startswith("activity:"):
+            continue
+        if obs.observed_at > audit_at or (obs.attr("captured_at") or obs.observed_at) > audit_at:
+            continue
+        key = (obs.resource_id, obs.store)
+        if key not in by_resource_store or by_resource_store[key].observed_at < obs.observed_at:
+            by_resource_store[key] = obs
+    per_resource: dict[str, list[Observation]] = defaultdict(list)
+    for obs in by_resource_store.values(): per_resource[obs.resource_id].append(obs)
+    result: list[ResourceState] = []
+    priority = {"PRESENT": 6, "ACTIVE": 6, "RESTORABLE": 6, "REDACTED": 4, "ANONYMIZED": 4, "ABSENT": 3, "DISABLED": 3, "BLOCKED": 3}
+    for values in per_resource.values():
+        selected = max(values, key=lambda obs: (priority.get(obs.state, 0), obs.observed_at, obs.evidence_id))
+        conflict = tuple(sorted({obs.store for obs in values if obs.state != selected.state}))
+        result.append(ResourceState(selected, selected.state, conflict))
+    return result
+
+
+def _operations(resource: ResourceState) -> tuple[str | None, str | None, str | None]:
+    """Return (finding, remediation, verification) for the policy state."""
+    obs, state = resource.observation, resource.state
+    category = obs.category
+    if category == "DATA_FLOW":
+        return ("REPORT_ACTIVE_DATA_FLOW", "DISABLE_DATA_FLOW", "VERIFY_DATA_FLOW_DISABLED") if state == "ACTIVE" else (None, None, "VERIFY_DATA_FLOW_DISABLED")
+    if category == "BACKUP_ARCHIVE":
+        return ("REPORT_RESTORE_RISK", "BLOCK_RESTORE", "VERIFY_RESTORE_BLOCKED") if state == "RESTORABLE" else (None, None, "VERIFY_RESTORE_BLOCKED")
+    action = _ACTION.get(category or "")
+    if action == "DELETE":
+        return (("REPORT_REMAINING_RECORD", "DELETE_RECORD", "VERIFY_RECORD_ABSENT") if state != "ABSENT" else (None, None, "VERIFY_RECORD_ABSENT"))
+    if action == "REDACT":
+        return (("REPORT_EXPOSED_PII", "REDACT_RECORD", "VERIFY_RECORD_REDACTED") if state != "REDACTED" else (None, None, "VERIFY_RECORD_REDACTED"))
+    if action == "ANONYMIZE":
+        return (("REPORT_EXPOSED_PII", "ANONYMIZE_RECORD", "VERIFY_RECORD_ANONYMIZED") if state != "ANONYMIZED" else (None, None, "VERIFY_RECORD_ANONYMIZED"))
+    if action == "RETAIN":
+        return (("REPORT_REMAINING_RECORD", "DELETE_RECORD", "VERIFY_RECORD_ABSENT") if state == "ABSENT" else (None, None, "VERIFY_RECORD_PRESENT"))
+    return (None, None, None)
+
+
+def diagnostics(case_id: str) -> dict[str, object]:
+    """Return immutable-style diagnostic facts from the latest audit for a case."""
+    return dict(_DIAGNOSTICS.get(case_id, {}))
+
+
+
+def _covered_absences(linked: list[Observation], all_observations: list[Observation], audit_at: str) -> list[Observation]:
+    """Materialize a scoped SQL absence only for a workflow-linked account target."""
+    result: list[Observation] = []
+    for target in linked:
+        if not target.resource_id.startswith("account_"):
+            continue
+        if any(obs.resource_id == target.resource_id and not obs.store.startswith("activity:") for obs in linked):
+            continue
+        coverage = [
+            obs for obs in all_observations
+            if obs.system_id == "account_service"
+            and "customer_profiles" in obs.store
+            and (obs.attr("captured_at") or obs.observed_at) <= audit_at
+        ]
+        if coverage:
+            proof = max(coverage, key=lambda obs: (obs.observed_at, obs.evidence_id))
+            result.append(Observation(
+                proof.evidence_id, proof.observed_at, "account_service", proof.store,
+                target.resource_id, "ABSENT", "USER_PROFILE", target.identifiers,
+                proof.attrs,
+            ))
+    return result
+
+
+def _unlinked_coverage_absence(request: Request, observations: list[Observation]) -> list[Observation]:
+    """Use the account-id convention only when a covered SQL snapshot is available."""
+    user_id = identity_index().resolve_email(request.email)
+    if not user_id or not user_id.rsplit("_", 1)[-1].isdigit():
+        return []
+    coverage = [
+        obs for obs in observations
+        if obs.system_id == "account_service"
+        and "customer_profiles" in obs.store
+        and (obs.attr("captured_at") or obs.observed_at) <= request.audit_at
+    ]
+    if not coverage:
+        return []
+    proof = max(coverage, key=lambda obs: (obs.observed_at, obs.evidence_id))
+    resource = f"account_{int(user_id.rsplit('_', 1)[-1]):03d}"
+    return [Observation(proof.evidence_id, proof.observed_at, "account_service", proof.store,
+                        resource, "ABSENT", "USER_PROFILE", frozenset({("user_id", user_id)}), proof.attrs)]
+
+
+def audit(request: Request, observations: list[Observation], intent: IntentClassifier) -> tuple[str, list[dict]]:
+    """Audit one request and return the status plus canonically ordered output steps."""
+    if not intent(request):
+        _DIAGNOSTICS[request.case_id] = {"authorized": False, "unresolved_links": [], "conflicting_stores": {}}
+        return "NOT_APPLICABLE", []
+    linked = link_resources(request, observations)
+    if not linked:
+        linked.extend(_unlinked_coverage_absence(request, observations))
+    linked.extend(_covered_absences(linked, observations, request.audit_at))
+    if not linked:
+        _DIAGNOSTICS[request.case_id] = {
+            "authorized": True, "linked_resources": [], "unresolved_links": [request.email],
+            "conflicting_stores": {},
+        }
+        return "NOT_APPLICABLE", []
+    resources = _state_at(linked, request.audit_at)
+    if not resources and linked:
+        # Keep an unresolved activity link visible rather than emitting an
+        # invalid empty authorized audit. Its uncertainty remains diagnostic.
+        base = max(linked, key=lambda obs: (obs.observed_at, obs.evidence_id))
+        inferred = "ACTIVE" if base.category == "DATA_FLOW" else "RESTORABLE" if base.category == "BACKUP_ARCHIVE" else "PRESENT"
+        fallback = Observation(base.evidence_id, base.observed_at, base.system_id, base.store,
+                               base.resource_id, inferred, base.category, base.identifiers, base.attrs)
+        resources = [ResourceState(fallback, inferred, ())]
+    findings: list[Step] = []
+    remediation: list[Step] = []
+    verification: list[Step] = []
+    conflicts: dict[str, tuple[str, ...]] = {}
+    for resource in resources:
+        finding, repair, verify = _operations(resource)
+        obs = resource.observation
+        if resource.conflicting_stores: conflicts[obs.resource_id] = resource.conflicting_stores
+        if finding: findings.append(Step(obs.system_id, obs.resource_id, finding, obs.evidence_id))
+        if repair: remediation.append(Step(obs.system_id, obs.resource_id, repair))
+        if verify: verification.append(Step(obs.system_id, obs.resource_id, verify, obs.evidence_id))
+    incomplete = bool(findings)
+    status = "INCOMPLETE" if incomplete else "COMPLETE"
+    if incomplete:
+        # Verification describes future work for the entire incomplete case.
+        verification = [Step(step.system_id, step.resource_id, step.operation) for step in verification]
+        steps = order_steps(findings + remediation + verification)
+    else:
+        # A compliant final state must cite the observation proving it.
+        steps = order_steps(verification)
+    _DIAGNOSTICS[request.case_id] = {
+        "authorized": True,
+        "linked_resources": sorted({obs.resource_id for obs in linked}),
+        "unresolved_links": [] if linked else [request.email],
+        "conflicting_stores": conflicts,
+    }
+    return status, steps
