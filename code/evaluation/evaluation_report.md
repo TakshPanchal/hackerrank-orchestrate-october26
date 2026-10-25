@@ -43,6 +43,7 @@ Run `python3 code/evaluation/custom_cases.py`.
 | 3 | Expand multilingual inflections; infer compound resource prefixes; ignore activity claims as physical state | 62.5% | 60.3% | 67.3% |
 | 4 | Trace completion parsing, handover identity repair, source-resource graph links | 84.4% | 77.6% | 87.4% |
 | 5 | Suppress lookup-start pseudo-states and tighten multilingual non-deletion intent | 87.5% | 81.1% | 87.3% |
+| 6 | Parse pipe-delimited and cloud-runtime nested-message logs; all log files now yield normalized observations | 87.5% | 81.1% | 87.3% |
 
 Additional positional cross-service export linking was tested and reverted: it reduced target F1 to 53.0% because independent service export lists are not reliably co-indexed. Remaining deterministic changes plateaued on missing identity-to-absence links and screenshot-only facts.
 

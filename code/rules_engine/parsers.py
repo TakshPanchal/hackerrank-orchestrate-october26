@@ -139,6 +139,41 @@ def _line_fields(line: str) -> tuple[str, dict[str, Any]]:
     if tail.startswith("{"):
         try: return when, json.loads(tail)
         except json.JSONDecodeError: pass
+    pipe = [part.strip() for part in tail.split("|")]
+    if len(pipe) >= 5 and pipe[1] in {"DEBUG", "INFO", "WARN", "ERROR"}:
+        data = {"level": pipe[1], "service": pipe[2], "trace_id": pipe[3], "event": pipe[4]}
+        try:
+            tokens = shlex.split(" ".join(pipe[5:]))
+        except ValueError:
+            tokens = " ".join(pipe[5:]).split()
+        for token in tokens:
+            if "=" in token:
+                key, value = token.split("=", 1)
+                data[key] = value
+        return when, data
+    # Cloud-runtime exports wrap the real key/value event in message="...".
+    try:
+        outer_tokens = shlex.split(tail)
+    except ValueError:
+        outer_tokens = tail.split()
+    outer = {
+        key: value for token in outer_tokens if "=" in token
+        for key, value in [token.split("=", 1)]
+    }
+    if outer.get("function") and outer.get("message"):
+        try:
+            inner_tokens = shlex.split(outer["message"])
+        except ValueError:
+            inner_tokens = outer["message"].split()
+        data = {
+            "service": outer["function"],
+            "trace_id": outer.get("requestId", ""),
+            **{
+                key: value for token in inner_tokens if "=" in token
+                for key, value in [token.split("=", 1)]
+            },
+        }
+        return when, data
     try: tokens = shlex.split(tail)
     except ValueError: tokens = tail.split()
     data: dict[str, Any] = {}
