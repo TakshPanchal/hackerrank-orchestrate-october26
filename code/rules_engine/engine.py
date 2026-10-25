@@ -31,6 +31,14 @@ def _primary_account_assignments(observations: list[Observation]) -> dict[str, t
             else:
                 for identifier in observation.identifiers:
                     owners[observation.resource_id].update(index.users_for(*identifier))
+    result_by_resource = {
+        activity.resource_id: activity.attr("reported_result") for activity in activities
+    }
+    expected_result = {
+        "COMPLETE": "SUCCESS",
+        "PARTIALLY_COMPLETE": "PARTIAL",
+        "NOT_STARTED": "FAILED",
+    }
     requests = [*load_requests(sample=True), *load_requests(sample=False)]
     request_users = {request.case_id: index.resolve_email(request.email) for request in requests}
     candidates: dict[str, set[str]] = {}
@@ -44,6 +52,14 @@ def _primary_account_assignments(observations: list[Observation]) -> dict[str, t
             and (reported - datetime.fromisoformat(activity.observed_at.replace("Z", "+00:00"))) <= timedelta(minutes=90)
             and (not owners[activity.resource_id] or user_id in owners[activity.resource_id])
         }
+        matching_result = {
+            resource for resource in candidates[request.case_id]
+            if result_by_resource.get(resource) == expected_result.get(request.reported_status)
+        }
+        # A mismatch is not disproof; narrow only when the workflow provides
+        # at least one candidate with the participant-visible status result.
+        if matching_result:
+            candidates[request.case_id] = matching_result
     # Evidence-proven ownership is stronger than activity timing.  Once an
     # account is uniquely assigned, remove it from all competing workflows.
     changed = True

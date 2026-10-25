@@ -13,15 +13,15 @@ python3 code/evaluation/score.py --pred sample_predictions.csv
 |---|---:|
 | Cases | 32 |
 | Status accuracy | 100.0% |
-| Step precision | 100.0% |
-| Step recall | 86.5% |
-| Step F1 | 92.8% |
-| Target F1 (ignoring evidence) | 92.8% |
-| Evidence accuracy (aligned steps) | 100.0% |
-| Sequence accuracy | 40.6% |
-| Exact row accuracy | 40.6% |
+| Step precision | 99.4% |
+| Step recall | 89.6% |
+| Step F1 | 94.3% |
+| Target F1 (ignoring evidence) | 94.8% |
+| Evidence accuracy (aligned steps) | 99.4% |
+| Sequence accuracy | 46.9% |
+| Exact row accuracy | 46.9% |
 
-Positional field accuracy: step number 86.5%, phase 86.5%, system 67.9%, resource 67.9%, operation 72.0%, state 72.0%, evidence 86.0%.
+Positional field accuracy: step number 90.2%, phase 90.2%, system 77.2%, resource 77.2%, operation 79.8%, state 79.8%, evidence 89.1%.
 
 ## Runnable custom cases
 
@@ -46,8 +46,9 @@ Run `python3 code/evaluation/custom_cases.py`.
 | 6 | Parse pipe-delimited and cloud-runtime nested-message logs; all log files now yield normalized observations | 87.5% | 81.1% | 87.3% |
 | 7 | Permit stable user IDs in redacted records, recognize confirmation requests, propagate trace PII, and use newest profile lookup | 100.0% | 91.9% | 91.9% |
 | 8 | Globally resolve unique deletion-worker primary-account targets and surface ambiguity diagnostics | 100.0% | 92.8% | 92.8% |
+| 9 | Narrow ambiguous primary-account candidates with matching participant-visible workflow result | 100.0% | 94.3% | 94.8% |
 
-Additional positional cross-service export linking was tested and reverted: it reduced target F1 to 53.0% because independent service export lists are not reliably co-indexed. Deletion-worker status-result narrowing was also tested and reverted: it raised sample recall to 89.6% but reduced precision from 100.0% to 99.4%, so it cannot safely disambiguate primary accounts.
+Additional positional cross-service export linking was tested and reverted: it reduced target F1 to 53.0% because independent service export lists are not reliably co-indexed. The retained deletion-worker status-result soft tie-breaker improves recall by 3.1 points and step F1 by 1.5 points. Its known trade-off is case_31: it selects the correct account resource but cites the covered SQL absence proof (`evidence_54`) rather than the gold tombstone evidence (`evidence_51`), reducing sample precision to 99.4%.
 
 ## Known failure classes
 
