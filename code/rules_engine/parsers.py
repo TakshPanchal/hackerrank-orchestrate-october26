@@ -258,7 +258,11 @@ def _parse_activity() -> Iterable[Observation]:
         ids = _ids({"details": details})
         for email in re.findall(r"[\w.+-]+@[\w.-]+", details): ids = frozenset(set(ids) | {("email", email.lower())})
         for user_id in re.findall(r"\buser_\d+\b", details): ids = frozenset(set(ids) | {("user_id", user_id.lower())})
-        attrs = (("captured_at", row["event_time"]), ("event_type", row["event_type"]), ("source", row["source_system"]), ("target", row["target_system"]))
+        attrs = (
+            ("captured_at", row["event_time"]), ("event_type", row["event_type"]),
+            ("reported_result", row["reported_result"]), ("source", row["source_system"]),
+            ("target", row["target_system"]),
+        )
         state = "PRESENT"
         if resource.startswith("data_flow_"): state = "ACTIVE" if row["reported_result"] not in {"DISABLED", "STOPPED"} else "DISABLED"
         yield Observation(row["activity_id"], row["event_time"], system, f"activity:{row['source_system']}:{row['target_system']}", resource, state, category, ids, attrs)

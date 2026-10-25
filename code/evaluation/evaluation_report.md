@@ -47,7 +47,7 @@ Run `python3 code/evaluation/custom_cases.py`.
 | 7 | Permit stable user IDs in redacted records, recognize confirmation requests, propagate trace PII, and use newest profile lookup | 100.0% | 91.9% | 91.9% |
 | 8 | Globally resolve unique deletion-worker primary-account targets and surface ambiguity diagnostics | 100.0% | 92.8% | 92.8% |
 
-Additional positional cross-service export linking was tested and reverted: it reduced target F1 to 53.0% because independent service export lists are not reliably co-indexed. Remaining deterministic changes plateaued on missing identity-to-absence links and screenshot-only facts.
+Additional positional cross-service export linking was tested and reverted: it reduced target F1 to 53.0% because independent service export lists are not reliably co-indexed. Deletion-worker status-result narrowing was also tested and reverted: it raised sample recall to 89.6% but reduced precision from 100.0% to 99.4%, so it cannot safely disambiguate primary accounts.
 
 ## Known failure classes
 
