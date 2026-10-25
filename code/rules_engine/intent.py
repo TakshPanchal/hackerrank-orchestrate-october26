@@ -35,13 +35,22 @@ _CJK_DELETE = re.compile(r"削除|消去|계정.*삭제|삭제")
 
 _NON_ENGLISH_DELETE = re.compile(r"suppression|eliminación|exclusão", re.IGNORECASE)
 
+_REMOVAL_CONFIRMATION = re.compile(
+    r"\b(?:confirm|verify|check|audit|finish|complete)\b.*\b"
+    r"(?:profile|account|records?|data).{0,40}\b"
+    r"(?:gone|removed|fully removed|deleted|cannot identify)\b",
+    re.IGNORECASE,
+)
+
+
+
 
 def keyword_intent(request: Request) -> bool:
     """Return whether a request unambiguously authorizes account/data deletion."""
     text = request.request_text.strip()
     if _NEGATED_DELETE.search(text) or _NON_DELETION.search(text):
         return False
-    if _DELETE.search(text) or _CJK_DELETE.search(text) or _NON_ENGLISH_DELETE.search(text):
+    if _DELETE.search(text) or _CJK_DELETE.search(text) or _NON_ENGLISH_DELETE.search(text) or _REMOVAL_CONFIRMATION.search(text):
         return True
     return False
 

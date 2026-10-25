@@ -54,6 +54,8 @@ def _ids(data: Any) -> frozenset[tuple[str, str]]:
             for key, item in value.items():
                 if key in _IDENTIFIER_KEYS and item not in (None, "", "null"):
                     kind = _IDENTIFIER_KEYS[key]
+                    if key in {"correlation_key", "subject_key", "lookup_key", "match_key"} and str(item).lower().startswith("user_"):
+                        kind = "user_id"
                     normalized = _norm(kind, item)
                     if kind == "email" and re.fullmatch(r"[0-9a-fA-F]{64}", normalized):
                         kind = "email_hash"
@@ -80,9 +82,10 @@ def _state(data: dict[str, Any], category: str | None) -> str:
     if value in {"ANONYMIZED", "ANONYMISED"}: return "ANONYMIZED"
     if category == "DATA_FLOW": return "ACTIVE" if str(data.get("enabled", "true")).lower() in {"1", "true", "yes", "active"} else "DISABLED"
     if category == "BACKUP_ARCHIVE": return "RESTORABLE" if str(data.get("restore_allowed", "true")).lower() in {"1", "true", "yes", "active"} else "BLOCKED"
-    direct = _ids(data)
+    direct = set(_ids(data)) | set(data.get("_trace_ids", ()))
+    pii = {(kind, value) for kind, value in direct if kind != "user_id"}
     if category in {"ANALYTICS_PROFILE", "PRODUCT_TELEMETRY"} and not direct: return "ANONYMIZED"
-    if category in {"SUPPORT_MESSAGE", "EMAIL_DELIVERY_LOG", "ACCOUNT_TOMBSTONE"} and not direct: return "REDACTED"
+    if category in {"SUPPORT_MESSAGE", "EMAIL_DELIVERY_LOG", "ACCOUNT_TOMBSTONE"} and not pii: return "REDACTED"
     return "PRESENT"
 
 

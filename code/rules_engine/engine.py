@@ -193,6 +193,18 @@ def audit(request: Request, observations: list[Observation], intent: IntentClass
         }
         return "NOT_APPLICABLE", []
     resources = _state_at(linked, request.audit_at)
+    # Lookup exports are snapshots of one logical primary profile.  A newer
+    # lookup supersedes a stale probe for a different account resource.
+    profile_resources = [resource for resource in resources if resource.observation.category == "USER_PROFILE"]
+    if len({resource.observation.resource_id for resource in profile_resources}) > 1:
+        current_profile = max(profile_resources, key=lambda resource: (
+            resource.observation.observed_at, resource.observation.evidence_id,
+        )).observation.resource_id
+        resources = [
+            resource for resource in resources
+            if resource.observation.category != "USER_PROFILE"
+            or resource.observation.resource_id == current_profile
+        ]
     if not resources and linked:
         # Keep an unresolved activity link visible rather than emitting an
         # invalid empty authorized audit. Its uncertainty remains diagnostic.
