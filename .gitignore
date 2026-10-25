@@ -6,3 +6,4 @@ __pycache__/
 .env
 code.zip
 log.txt
+sample_predictions_*.csv

@@ -89,7 +89,12 @@ class ClaudeCLI:
             stored = json.loads(cache_file.read_text(encoding="utf-8"))
             result = LLMResult(stored["text"], stored["structured"],
                                [Usage(**u) for u in stored["usage"]], stored["num_turns"], cached=True)
-            self._record(result, label, 0.0)
+            self._record(
+                LLMResult(result.text, result.structured, [Usage(model=item.model) for item in result.usage],
+                          result.num_turns, cached=True),
+                label,
+                0.0,
+            )
             return result
 
         command = [
@@ -149,7 +154,7 @@ class ClaudeCLI:
 def summarize_ledger(ledger: Path, requests: int) -> str:
     """Markdown per-model and overall usage table for usage_report.md.
 
-    Cached rows report the tokens originally spent to produce the cached answer.
+    Cached rows are marked separately and contribute no newly spent tokens or cost.
     """
     rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip()]
     by_model: dict[str, dict[str, float]] = {}
