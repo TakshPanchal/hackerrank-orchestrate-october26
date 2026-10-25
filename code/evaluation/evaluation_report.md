@@ -14,14 +14,14 @@ python3 code/evaluation/score.py --pred sample_predictions.csv
 | Cases | 32 |
 | Status accuracy | 100.0% |
 | Step precision | 100.0% |
-| Step recall | 85.0% |
-| Step F1 | 91.9% |
-| Target F1 (ignoring evidence) | 91.9% |
+| Step recall | 86.5% |
+| Step F1 | 92.8% |
+| Target F1 (ignoring evidence) | 92.8% |
 | Evidence accuracy (aligned steps) | 100.0% |
-| Sequence accuracy | 37.5% |
-| Exact row accuracy | 37.5% |
+| Sequence accuracy | 40.6% |
+| Exact row accuracy | 40.6% |
 
-Positional field accuracy: step number 85.0%, phase 85.0%, system 65.3%, resource 65.3%, operation 70.5%, state 70.5%, evidence 84.5%.
+Positional field accuracy: step number 86.5%, phase 86.5%, system 67.9%, resource 67.9%, operation 72.0%, state 72.0%, evidence 86.0%.
 
 ## Runnable custom cases
 
@@ -45,6 +45,7 @@ Run `python3 code/evaluation/custom_cases.py`.
 | 5 | Suppress lookup-start pseudo-states and tighten multilingual non-deletion intent | 87.5% | 81.1% | 87.3% |
 | 6 | Parse pipe-delimited and cloud-runtime nested-message logs; all log files now yield normalized observations | 87.5% | 81.1% | 87.3% |
 | 7 | Permit stable user IDs in redacted records, recognize confirmation requests, propagate trace PII, and use newest profile lookup | 100.0% | 91.9% | 91.9% |
+| 8 | Globally resolve unique deletion-worker primary-account targets and surface ambiguity diagnostics | 100.0% | 92.8% | 92.8% |
 
 Additional positional cross-service export linking was tested and reverted: it reduced target F1 to 53.0% because independent service export lists are not reliably co-indexed. Remaining deterministic changes plateaued on missing identity-to-absence links and screenshot-only facts.
 

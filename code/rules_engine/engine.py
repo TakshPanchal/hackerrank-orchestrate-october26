@@ -7,11 +7,68 @@ from datetime import datetime, timedelta
 from dataclasses import dataclass
 from typing import Iterable
 
-from common.dataset import Request, identity_index
+from common.dataset import Request, identity_index, load_requests
 from common.observations import IntentClassifier, Observation
 from common.steps import Step, order_steps
 
 _DIAGNOSTICS: dict[str, dict[str, object]] = {}
+_PRIMARY_ACCOUNT_CACHE: dict[tuple[int, int], dict[str, tuple[str | None, tuple[str, ...]]]] = {}
+
+
+def _primary_account_assignments(observations: list[Observation]) -> dict[str, tuple[str | None, tuple[str, ...]]]:
+    """Resolve account-worker targets without assigning ambiguous batch members."""
+    key = (id(observations), len(observations))
+    if cached := _PRIMARY_ACCOUNT_CACHE.get(key):
+        return cached
+    index = identity_index()
+    owners: dict[str, set[str]] = defaultdict(set)
+    activities: list[Observation] = []
+    for observation in observations:
+        if observation.resource_id.startswith("account_"):
+            if observation.store.startswith("activity:"):
+                if observation.attr("source") == "deletion_worker" and observation.attr("event_type") == "DELETE_RECORD":
+                    activities.append(observation)
+            else:
+                for identifier in observation.identifiers:
+                    owners[observation.resource_id].update(index.users_for(*identifier))
+    requests = [*load_requests(sample=True), *load_requests(sample=False)]
+    request_users = {request.case_id: index.resolve_email(request.email) for request in requests}
+    candidates: dict[str, set[str]] = {}
+    for request in requests:
+        user_id = request_users[request.case_id]
+        reported = datetime.fromisoformat(request.reported_at.replace("Z", "+00:00"))
+        requested = datetime.fromisoformat(request.requested_at.replace("Z", "+00:00"))
+        candidates[request.case_id] = {
+            activity.resource_id for activity in activities
+            if requested <= datetime.fromisoformat(activity.observed_at.replace("Z", "+00:00")) <= reported
+            and (reported - datetime.fromisoformat(activity.observed_at.replace("Z", "+00:00"))) <= timedelta(minutes=90)
+            and (not owners[activity.resource_id] or user_id in owners[activity.resource_id])
+        }
+    # Evidence-proven ownership is stronger than activity timing.  Once an
+    # account is uniquely assigned, remove it from all competing workflows.
+    changed = True
+    while changed:
+        changed = False
+        resolved = {
+            next(iter(values)) for values in candidates.values()
+            if len(values) == 1
+        }
+        for case_id, values in candidates.items():
+            if len(values) == 1:
+                continue
+            remaining = values - {
+                resource for resource in resolved
+                if any(other != case_id and candidates[other] == {resource} for other in candidates)
+            }
+            if remaining != values:
+                candidates[case_id] = remaining
+                changed = True
+    result = {
+        case_id: (next(iter(values)) if len(values) == 1 else None, tuple(sorted(values)))
+        for case_id, values in candidates.items()
+    }
+    _PRIMARY_ACCOUNT_CACHE[key] = result
+    return result
 _ACTION = {
     "USER_PROFILE": "DELETE", "SECONDARY_IDENTIFIER": "DELETE", "SEARCH_INDEX_ENTRY": "DELETE", "CACHE_ENTRY": "DELETE",
     "SUPPORT_ATTACHMENT": "DELETE", "USER_EXPORT": "DELETE", "MARKETING_PROFILE": "DELETE",
@@ -182,7 +239,15 @@ def audit(request: Request, observations: list[Observation], intent: IntentClass
     if not intent(request):
         _DIAGNOSTICS[request.case_id] = {"authorized": False, "unresolved_links": [], "conflicting_stores": {}}
         return "NOT_APPLICABLE", []
+    primary_account, primary_candidates = _primary_account_assignments(observations).get(
+        request.case_id, (None, ())
+    )
     linked = link_resources(request, observations)
+    if primary_account:
+        linked.extend(
+            observation for observation in observations
+            if observation.resource_id == primary_account and observation not in linked
+        )
     if not linked:
         linked.extend(_unlinked_coverage_absence(request, observations))
     linked.extend(_covered_absences(linked, observations, request.audit_at))
@@ -225,6 +290,10 @@ def audit(request: Request, observations: list[Observation], intent: IntentClass
         if repair: remediation.append(Step(obs.system_id, obs.resource_id, repair))
         if verify: verification.append(Step(obs.system_id, obs.resource_id, verify, obs.evidence_id))
     incomplete = bool(findings)
+    if incomplete and primary_account and not any(
+        resource.observation.resource_id == primary_account for resource in resources
+    ):
+        verification.append(Step("account_service", primary_account, "VERIFY_RECORD_ABSENT"))
     status = "INCOMPLETE" if incomplete else "COMPLETE"
     if incomplete:
         # Verification describes future work for the entire incomplete case.
@@ -237,6 +306,8 @@ def audit(request: Request, observations: list[Observation], intent: IntentClass
         "authorized": True,
         "linked_resources": sorted({obs.resource_id for obs in linked}),
         "unresolved_links": [] if linked else [request.email],
+        "unresolved_primary_account": list(primary_candidates) if primary_candidates and not primary_account else [],
+        "resolved_primary_account": primary_account,
         "conflicting_stores": conflicts,
     }
     return status, steps
