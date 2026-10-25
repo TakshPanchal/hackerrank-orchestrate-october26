@@ -12,16 +12,16 @@ python3 code/evaluation/score.py --pred sample_predictions.csv
 | Metric | Result |
 |---|---:|
 | Cases | 32 |
-| Status accuracy | 62.5% |
-| Step precision | 77.9% |
-| Step recall | 49.2% |
-| Step F1 | 60.3% |
-| Target F1 (ignoring evidence) | 67.3% |
-| Evidence accuracy (aligned steps) | 89.6% |
-| Sequence accuracy | 12.5% |
-| Exact row accuracy | 12.5% |
+| Status accuracy | 87.5% |
+| Step precision | 88.9% |
+| Step recall | 74.6% |
+| Step F1 | 81.1% |
+| Target F1 (ignoring evidence) | 87.3% |
+| Evidence accuracy (aligned steps) | 92.9% |
+| Sequence accuracy | 28.1% |
+| Exact row accuracy | 28.1% |
 
-Positional field accuracy: step number 59.6%, phase 52.3%, system 34.2%, resource 34.2%, operation 39.4%, state 40.9%, evidence 52.8%.
+Positional field accuracy: step number 82.9%, phase 78.2%, system 58.5%, resource 58.5%, operation 63.7%, state 64.2%, evidence 75.6%.
 
 ## Runnable custom cases
 
@@ -39,10 +39,12 @@ Run `python3 code/evaluation/custom_cases.py`.
 | Iteration | Change | Status accuracy | Step F1 | Target F1 |
 |---|---|---:|---:|---:|
 | 1 | Initial normalized parser and policy pass | 21.9% | 31.6% | 37.2% |
-| 2 | Decode SQL JSON payloads; parse PDF layout text; support trace identifier propagation | 21.9% | 31.6% | 37.2% |
+| 2 | Decode SQL JSON payloads and parse PDF layout text | 21.9% | 31.6% | 37.2% |
 | 3 | Expand multilingual inflections; infer compound resource prefixes; ignore activity claims as physical state | 62.5% | 60.3% | 67.3% |
+| 4 | Trace completion parsing, handover identity repair, source-resource graph links | 84.4% | 77.6% | 87.4% |
+| 5 | Suppress lookup-start pseudo-states and tighten multilingual non-deletion intent | 87.5% | 81.1% | 87.3% |
 
-Further deterministic changes were stopped after inspecting the remaining failures because the missing links depend on screenshot-only text or evidence records that establish an absence by snapshot coverage without carrying the identity-to-resource link.
+Additional positional cross-service export linking was tested and reverted: it reduced target F1 to 53.0% because independent service export lists are not reliably co-indexed. Remaining deterministic changes plateaued on missing identity-to-absence links and screenshot-only facts.
 
 ## Known failure classes
 

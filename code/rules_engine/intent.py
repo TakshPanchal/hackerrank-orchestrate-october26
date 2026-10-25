@@ -5,11 +5,23 @@ import re
 from common.dataset import Request
 from common.observations import IntentClassifier
 
-# Strong negative phrasing wins over a deletion word in the same request.
-_NEGATIVE = re.compile(
-    r"\b(do not|don't|dont|not|never)\s+(delete|erase|remove|close)\b|"
-    r"\b(no|ne pas|n['’]effacez pas|nicht|no eliminar|não excluir)\b.*\b(delete|erase|remove|close|supprim|elimin|excluir|löschen)\b|"
-    r"\b(login|password|reset|sign[ -]?in|connexion|acceso|acesso|invoice|facture|receipt|correction|correct|update my name|marketing|unsubscribe|opt.?out|access|copy of my data|export)\b",
+# Only an explicit instruction not to delete can override an otherwise clear
+# deletion request. Generic access/export/confirmation vocabulary often occurs
+# in a valid request's scope and must not negate it.
+_NEGATED_DELETE = re.compile(
+    r"\b(do not|don't|dont|never)\s+(?:delete|erase|remove|close)\b|"
+    r"\b(ne pas|n['’]effacez pas|no eliminar|não excluir|nicht)\b.*\b"
+    r"(?:supprim|elimin|excluir|löschen)\w*",
+    re.IGNORECASE,
+)
+_NON_DELETION = re.compile(
+    r"\b(not asking for deletion|marketing lists? only|promotional emails|"
+    r"leave (?:the |my )?(?:account|profile|purchase history)|keep (?:the |my )?account|"
+    r"still (?:need|use|want) (?:the |my )?account|account active|"
+    r"information request|what personal information|download .*portable|"
+    r"copy of .*information|copy of .*invoices?|replace (?:it|the .*number)|"
+    r"correct .*without remov|surname .*misspelled|change the email .*continue using|"
+    r"password|login|sign[ -]?in|reset|correction|opt.?out)\b",
     re.IGNORECASE,
 )
 _DELETE = re.compile(
@@ -19,11 +31,19 @@ _DELETE = re.compile(
     re.IGNORECASE,
 )
 
+_CJK_DELETE = re.compile(r"削除|消去|계정.*삭제|삭제")
+
+_NON_ENGLISH_DELETE = re.compile(r"suppression|eliminación|exclusão", re.IGNORECASE)
+
 
 def keyword_intent(request: Request) -> bool:
     """Return whether a request unambiguously authorizes account/data deletion."""
     text = request.request_text.strip()
-    return bool(_DELETE.search(text)) and not bool(_NEGATIVE.search(text))
+    if _NEGATED_DELETE.search(text) or _NON_DELETION.search(text):
+        return False
+    if _DELETE.search(text) or _CJK_DELETE.search(text) or _NON_ENGLISH_DELETE.search(text):
+        return True
+    return False
 
 
 __all__ = ["IntentClassifier", "keyword_intent"]

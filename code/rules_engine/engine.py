@@ -41,18 +41,22 @@ def link_resources(request: Request, observations: Iterable[Observation]) -> lis
     identifiers = {(item.kind, item.value) for item in identity.identifiers}
     all_observations = list(observations)
     candidates = [obs for obs in all_observations if _belongs(obs, identifiers)]
-    # A deletion-worker target immediately after the recorded report is a
-    # deterministic workflow-to-resource link when no identifier-bearing
-    # evidence exists. It is only a link, never proof of the reported result.
+    reported = datetime.fromisoformat(request.reported_at.replace("Z", "+00:00"))
+    # Operational bursts are a deterministic catalog link when a privacy
+    # worker acts immediately around the case report. The activity result
+    # remains a claim; only separately parsed evidence can establish state.
+    workflow_events = {
+        "DELETE_RECORD", "REDACT_RECORD", "ANONYMIZE_RECORD",
+        "BLOCK_RESTORE", "CHECK_DATA_FLOW", "RETAIN_RECORD",
+    }
+    nearby = [
+        obs for obs in all_observations
+        if obs.attr("source") == "deletion_worker"
+        and obs.attr("event_type") in workflow_events
+        and abs((datetime.fromisoformat(obs.observed_at.replace("Z", "+00:00")) - reported).total_seconds()) <= 900
+    ]
     if not candidates:
-        reported = datetime.fromisoformat(request.reported_at.replace("Z", "+00:00"))
-        until = reported + timedelta(minutes=15)
-        candidates = [
-            obs for obs in all_observations
-            if obs.attr("source") == "deletion_worker"
-            and obs.attr("event_type") == "DELETE_RECORD"
-            and reported <= datetime.fromisoformat(obs.observed_at.replace("Z", "+00:00")) <= until
-        ]
+        candidates = nearby
     resource_ids = {obs.resource_id for obs in candidates}
     # Catalog events and traces may link a resource through a prior direct event.
     changed = True
@@ -60,8 +64,13 @@ def link_resources(request: Request, observations: Iterable[Observation]) -> lis
         changed = False
         for obs in all_observations:
             if obs.resource_id in resource_ids or _belongs(obs, identifiers):
-                if obs.resource_id not in resource_ids:
-                    resource_ids.add(obs.resource_id); changed = True
+                related = {
+                    obs.attr(key) for key in ("source_resource_id", "target_resource_id", "parent_resource_id")
+                } - {None}
+                for resource_id in related | {obs.resource_id}:
+                    if resource_id not in resource_ids:
+                        resource_ids.add(resource_id)
+                        changed = True
     return [obs for obs in all_observations if obs.resource_id in resource_ids]
 
 
@@ -76,7 +85,11 @@ def _state_at(observations: Iterable[Observation], audit_at: str) -> list[Resour
         if obs.observed_at > audit_at or (obs.attr("captured_at") or obs.observed_at) > audit_at:
             continue
         key = (obs.resource_id, obs.store)
-        if key not in by_resource_store or by_resource_store[key].observed_at < obs.observed_at:
+        previous = by_resource_store.get(key)
+        if previous is None or previous.observed_at < obs.observed_at:
+            if obs.category == "SUPPORT_MESSAGE" and previous and previous.category == "SUPPORT_ATTACHMENT":
+                obs = Observation(obs.evidence_id, obs.observed_at, obs.system_id, obs.store, obs.resource_id,
+                                  obs.state, previous.category, obs.identifiers, obs.attrs)
             by_resource_store[key] = obs
     per_resource: dict[str, list[Observation]] = defaultdict(list)
     for obs in by_resource_store.values(): per_resource[obs.resource_id].append(obs)
@@ -84,6 +97,12 @@ def _state_at(observations: Iterable[Observation], audit_at: str) -> list[Resour
     priority = {"PRESENT": 6, "ACTIVE": 6, "RESTORABLE": 6, "REDACTED": 4, "ANONYMIZED": 4, "ABSENT": 3, "DISABLED": 3, "BLOCKED": 3}
     for values in per_resource.values():
         selected = max(values, key=lambda obs: (priority.get(obs.state, 0), obs.observed_at, obs.evidence_id))
+        if selected.category == "SUPPORT_MESSAGE":
+            attachment = next((obs for obs in values if obs.category == "SUPPORT_ATTACHMENT"), None)
+            if attachment:
+                selected = Observation(selected.evidence_id, selected.observed_at, selected.system_id, selected.store,
+                                       selected.resource_id, selected.state, attachment.category,
+                                       selected.identifiers, selected.attrs)
         conflict = tuple(sorted({obs.store for obs in values if obs.state != selected.state}))
         result.append(ResourceState(selected, selected.state, conflict))
     return result

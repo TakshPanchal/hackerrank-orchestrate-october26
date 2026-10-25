@@ -54,7 +54,10 @@ def _ids(data: Any) -> frozenset[tuple[str, str]]:
             for key, item in value.items():
                 if key in _IDENTIFIER_KEYS and item not in (None, "", "null"):
                     kind = _IDENTIFIER_KEYS[key]
-                    found.add((kind, _norm(kind, item)))
+                    normalized = _norm(kind, item)
+                    if kind == "email" and re.fullmatch(r"[0-9a-fA-F]{64}", normalized):
+                        kind = "email_hash"
+                    found.add((kind, normalized))
                 visit(item)
         elif isinstance(value, list):
             for item in value: visit(item)
@@ -63,7 +66,7 @@ def _ids(data: Any) -> frozenset[tuple[str, str]]:
 
 
 def _attrs(data: dict[str, Any], captured_at: str) -> tuple[tuple[str, str], ...]:
-    keep = ("retention_until", "legal_hold", "sole_owner", "belongs_only_to", "source_system", "target_system", "restore_allowed", "enabled", "source", "target", "event_type")
+    keep = ("retention_until", "legal_hold", "sole_owner", "belongs_only_to", "source_system", "target_system", "restore_allowed", "enabled", "source", "target", "event_type", "source_resource_id", "target_resource_id", "parent_resource_id")
     result = [(key, str(data[key]).lower()) for key in keep if data.get(key) not in (None, "")]
     return tuple(result + [("captured_at", captured_at)])
 
@@ -71,6 +74,7 @@ def _attrs(data: dict[str, Any], captured_at: str) -> tuple[tuple[str, str], ...
 def _state(data: dict[str, Any], category: str | None) -> str:
     value = str(data.get("result", data.get("status", data.get("state", "")))).upper()
     if data.get("profile") is None and data.get("status_code") in (404, "404"): return "ABSENT"
+    if str(data.get("http_status", "")) == "404": return "ABSENT"
     if value in {"NOT_FOUND", "ABSENT", "DELETED", "MISSING"}: return "ABSENT"
     if value in {"REDACTED"}: return "REDACTED"
     if value in {"ANONYMIZED", "ANONYMISED"}: return "ANONYMIZED"
@@ -105,6 +109,8 @@ def _json_records(value: Any, evidence_id: str, captured_at: str, store: str = "
             yield from _json_records(child, evidence_id, captured_at, child_store, local_system, local_time)
     elif isinstance(value, list):
         for child in value: yield from _json_records(child, evidence_id, captured_at, store, system, observed_at)
+
+
 
 
 def _parse_sql(file_id: str, captured_at: str) -> Iterable[Observation]:
@@ -170,7 +176,12 @@ def _parse_text(file_id: str, captured_at: str, text: str) -> Iterable[Observati
         if "|" in line and re.search(r"\b(?:FOUND|NOT_FOUND|IDENTIFIABLE|ANONYMIZED|REDACTED|ACTIVE|BLOCKED)\b", line):
             bits = [part.strip(" -") for part in line.split("|")]
             if len(bits) >= 6:
-                record = {"resource_id": bits[2], "system": bits[1], "record_type": bits[3], "result": bits[4], "subject_reference": bits[5]}
+                reference = bits[5]
+                record = {"resource_id": bits[2], "system": bits[1], "record_type": bits[3], "result": bits[4]}
+                if "@" in reference:
+                    record["email"] = reference
+                elif reference.startswith("user_"):
+                    record["subject_reference"] = reference
                 obs = _observation(file_id, captured_at, record, f"{file_id}:text", observed_at=bits[0])
                 if obs: yield obs
             continue
@@ -180,8 +191,21 @@ def _parse_text(file_id: str, captured_at: str, text: str) -> Iterable[Observati
         ids = _ids(data)
         if trace and ids: trace_ids[trace] = ids
         if trace and trace in trace_ids and not ids: data["_trace_ids"] = trace_ids[trace]
+        if data.get("event") == "contact_lookup_completed":
+            data["record_type"] = "SECONDARY_IDENTIFIER"
+        elif data.get("event") == "contact_query_completed":
+            data["record_type"] = "SUPPORT_ATTACHMENT"
+        # A started lookup establishes a trace link, not the resulting state.
+        if str(data.get("event", "")).endswith("_started"):
+            continue
         if data.get("resource_id"):
-            obs = _observation(file_id, captured_at, data, f"{file_id}:log", observed_at=when or captured_at)
+            service = str(data.get("service", data.get("logger", "")))
+            logical_system = service if service in {
+                "account_service", "search_service", "analytics_platform", "support_platform",
+                "export_service", "integration_service", "backup_service", "security_service",
+                "identity_service", "marketing_platform",
+            } else None
+            obs = _observation(file_id, captured_at, data, f"log:{service or file_id}", logical_system, observed_at=when or captured_at)
             if obs:
                 if data.get("_trace_ids"):
                     obs = Observation(obs.evidence_id, obs.observed_at, obs.system_id, obs.store, obs.resource_id, obs.state, obs.category, frozenset(set(obs.identifiers) | set(data["_trace_ids"])), obs.attrs)
@@ -214,7 +238,8 @@ def build_observations(extra: list[Observation] = ()) -> list[Observation]:
         elif item.kind in {"json"}:
             text = evidence_text(item.file_id)
             if text:
-                observations.extend(_json_records(json.loads(text), item.file_id, item.captured_at, f"{item.file_id}:json"))
+                bundle = json.loads(text)
+                observations.extend(_json_records(bundle, item.file_id, item.captured_at, f"{item.file_id}:json"))
         elif item.kind in {"log", "txt"}:
             text = evidence_text(item.file_id)
             if text: observations.extend(_parse_text(item.file_id, item.captured_at, text))
